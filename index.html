@@ -7083,8 +7083,40 @@ function pzConfirmPermanentDelete(all=false){
 
     function pzArchiveDelivery(r){return (r.snapshot?.state?.cart||[]).find(i=>i&&i.type==='delivery')||null;}
     function pzArchiveDisplayAddress(r){const delivery=pzArchiveDelivery(r);return delivery?pzDeliveryAddress(delivery)||r.address:r.address;}
-    // Archive cards prefer the company, including records saved before this update.
-    function pzArchiveCustomer(r){const company=String(r.company||r.snapshot?.inputs?.['pz-contact-company']||'').trim();return company||String(r.customer||'').trim()||'Bez názvu';}
+    function pzArchiveContactValues(record){
+      const snapshot=record.snapshot||{};
+      const stored=snapshot.contact||snapshot.customer||record.contact||{};
+      const inputs=snapshot.inputs||snapshot.state?.inputs||{};
+      const clean=value=>String(value??'').trim();
+      const fields=['name','phone','email','address','company','ico','dic'];
+      const value=Object.fromEntries(fields.map(key=>[key,
+        clean(inputs['pz-contact-'+key])||clean(stored[key])||clean(record[key])
+      ]));
+      if(inputs['pz-contact-phone'])value.phone=[clean(inputs['pz-contact-phone-prefix']),clean(inputs['pz-contact-phone'])].filter(Boolean).join(' ');
+      if(inputs['pz-contact-dic'])value.dic=clean(inputs['pz-contact-dic-prefix'])+clean(inputs['pz-contact-dic']);
+      if(!value.name&&!value.company&&record.customer!=='Bez názvu')value.name=clean(record.customer);
+      return value;
+    }
+    window.pzArchiveContactValues=pzArchiveContactValues;
+    function pzArchiveCustomer(r){
+      const contact=pzArchiveContactValues(r);
+      return contact.company||contact.name||r.customer||'Bez názvu';
+    }
+    function pzArchiveContactSummary(r,contact){
+      const deliveryAddress=pzDeliveryAddress(pzArchiveDelivery(r));
+      const fields=[
+        ['Kontaktní osoba',contact.company?contact.name:''],
+        ['E-mail',contact.email],
+        ['Adresa',contact.address===deliveryAddress?'':contact.address],
+        ['Adresa doručení',deliveryAddress],
+        ['IČO',contact.ico],
+        ['DIČ',contact.dic]
+      ];
+      const rows=fields.filter(([,value])=>value).map(([label,value])=>
+        '<div><dt>'+label+'</dt><dd>'+pzEsc(value)+'</dd></div>'
+      ).join('');
+      return rows?'<dl class="pz-ac-contact-summary">'+rows+'</dl>':'';
+    }
     // Stored archive totals include VAT. Older records have no separate pre-VAT field.
     function pzArchiveWithoutVat(r){const withVat=Number(r.total)||0;return withVat/1.21;}
 
@@ -7141,10 +7173,11 @@ function pzConfirmPermanentDelete(all=false){
     document.addEventListener('keydown',ev=>{const el=document.getElementById('pz-archive-detail');if(!el?.classList.contains('open'))return;if(ev.key==='Escape'){ev.preventDefault();ev.stopImmediatePropagation();pzaClose();return}if(ev.key==='Tab'){const nodes=[...el.querySelectorAll('button:not([disabled]),a[href]')];if(nodes.length&&ev.shiftKey&&document.activeElement===nodes[0]){ev.preventDefault();nodes[nodes.length-1].focus()}else if(nodes.length&&!ev.shiftKey&&document.activeElement===nodes[nodes.length-1]){ev.preventDefault();nodes[0].focus()}}});
 
     function pzArchiveCompactHtml(r){
-      const id=pzEsc(r.id),phone=String(r.phone||'').trim(),dial=phone.replace(/[\s().-]/g,'');
+      const contact=pzArchiveContactValues(r);
+      const id=pzEsc(r.id),phone=contact.phone,dial=phone.replace(/[\s().-]/g,'');
       const svg=(path)=>'<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+path+'</svg>';
       const phoneHtml=/^\+?\d{3,15}$/.test(dial)?'<a class="pz-ac-phone" href="tel:'+pzEsc(dial)+'">'+svg('<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3.1-8.7A2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .3 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.5c.9.4 1.8.6 2.8.7a2 2 0 0 1 1.8 2.1z"/>')+pzEsc(phone)+'</a>':'<span class="pz-ac-phone">'+pzEsc(phone||'Telefon neuveden')+'</span>';
-      return '<article class="pz-record pz-archive-compact pz-ac-v2'+pzReviewCardClass(r)+'" data-open-record="'+id+'" tabindex="0" role="button" aria-label="Detail objednávky '+pzEsc(r.kgNumber||'')+'"><div class="pz-ac-heading"><strong class="pz-ac-name">'+pzEsc(pzArchiveCustomer(r))+'</strong>'+(r.kgNumber?'<span class="pz-ac-kg">'+pzEsc(r.kgNumber)+'</span>':'')+'<div class="pz-ac-phone-row">'+phoneHtml+'</div></div><div class="pz-ac-price"><strong>'+fmtMoney(Number(r.total)||0)+'</strong><div class="pz-ac-price-net">'+fmtMoney(pzArchiveWithoutVat(r))+' <small>bez DPH</small></div></div><div class="pz-ac-actions"><button type="button" class="pz-ac-edit" data-archive-open="'+id+'" title="Upravit kalkulaci" aria-label="Upravit kalkulaci">'+svg('<path d="m15 5 4 4M4 20l4.5-1 11-11a2.8 2.8 0 0 0-4-4l-11 11L4 20z"/>')+'</button><div class="pz-ac-menu-wrap"><button type="button" class="pz-ac-menu-toggle" data-ac-menu="'+id+'" aria-label="Další akce" aria-expanded="false" aria-haspopup="true">'+svg('<circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/>')+'</button><div class="pz-ac-menu" hidden><div class="pz-ac-menu-head"><span>AKCE OBJEDNÁVKY</span><span class="pz-ac-menu-kg">'+pzEsc(r.kgNumber||'')+'</span></div><div class="pz-ac-menu-options"><button type="button" data-rv-open="'+id+'"><span class="pz-ac-menu-icon">'+svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h6"/>')+'</span><span class="pz-ac-menu-copy"><strong>Stav objednávky a recenze</strong><small>Správa stavu, e-mail, SMS a WhatsApp</small></span><span class="pz-ac-menu-chevron">'+svg('<path d="m9 18 6-6-6-6"/>')+'</span></button><button type="button" class="pz-ac-menu-danger" data-ac-trash="'+id+'"><span class="pz-ac-menu-icon">'+svg('<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/>')+'</span><span class="pz-ac-menu-copy"><strong>Přesunout do koše</strong><small>Objednávku lze později obnovit</small></span><span class="pz-ac-menu-chevron">'+svg('<path d="m9 18 6-6-6-6"/>')+'</span></button></div></div></div></div></article>';
+      return '<article class="pz-record pz-archive-compact pz-ac-v2'+pzReviewCardClass(r)+'" data-open-record="'+id+'" tabindex="0" role="button" aria-label="Detail objednávky '+pzEsc(r.kgNumber||'')+'"><div class="pz-ac-heading"><strong class="pz-ac-name">'+pzEsc(pzArchiveCustomer(r))+'</strong>'+(r.kgNumber?'<span class="pz-ac-kg">'+pzEsc(r.kgNumber)+'</span>':'')+'<div class="pz-ac-phone-row">'+phoneHtml+'</div></div><div class="pz-ac-price"><strong>'+fmtMoney(Number(r.total)||0)+'</strong><div class="pz-ac-price-net">'+fmtMoney(pzArchiveWithoutVat(r))+' <small>bez DPH</small></div></div><div class="pz-ac-actions"><button type="button" class="pz-ac-edit" data-archive-open="'+id+'" title="Upravit kalkulaci" aria-label="Upravit kalkulaci">'+svg('<path d="m15 5 4 4M4 20l4.5-1 11-11a2.8 2.8 0 0 0-4-4l-11 11L4 20z"/>')+'</button><div class="pz-ac-menu-wrap"><button type="button" class="pz-ac-menu-toggle" data-ac-menu="'+id+'" aria-label="Další akce" aria-expanded="false" aria-haspopup="true">'+svg('<circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/>')+'</button><div class="pz-ac-menu" hidden><div class="pz-ac-menu-head"><span>AKCE OBJEDNÁVKY</span><span class="pz-ac-menu-kg">'+pzEsc(r.kgNumber||'')+'</span></div><div class="pz-ac-menu-options"><button type="button" data-rv-open="'+id+'"><span class="pz-ac-menu-icon">'+svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h6"/>')+'</span><span class="pz-ac-menu-copy"><strong>Stav objednávky a recenze</strong><small>Správa stavu, e-mail, SMS a WhatsApp</small></span><span class="pz-ac-menu-chevron">'+svg('<path d="m9 18 6-6-6-6"/>')+'</span></button><button type="button" class="pz-ac-menu-danger" data-ac-trash="'+id+'"><span class="pz-ac-menu-icon">'+svg('<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/>')+'</span><span class="pz-ac-menu-copy"><strong>Přesunout do koše</strong><small>Objednávku lze později obnovit</small></span><span class="pz-ac-menu-chevron">'+svg('<path d="m9 18 6-6-6-6"/>')+'</span></button></div></div></div></div>'+pzArchiveContactSummary(r,contact)+'</article>';
     }
     function pzRecordHtml(r){
       if(r.type==='archive')return pzArchiveCompactHtml(r);
@@ -7525,16 +7558,6 @@ html.pz-dark #pz-library .pz-contact-remove{color:#ffb4b4}
   return Boolean((a.company&&lower(a.company)===lower(b.company))||
     (!a.company&&!b.company&&a.name&&lower(a.name)===lower(b.name)));
  }
- function archiveValues(record){
-  const stored=record.snapshot?.contact||record.snapshot?.customer||record.contact||{};
-  const inputs=record.snapshot?.inputs||record.snapshot?.state?.inputs||{};
-  const value=values(stored);
-  for(const key of fieldIds)value[key]||=clean(inputs['pz-contact-'+key])||clean(record[key]);
-  if(inputs['pz-contact-phone'])value.phone=[clean(inputs['pz-contact-phone-prefix']),clean(inputs['pz-contact-phone'])].filter(Boolean).join(' ');
-  if(!value.name&&!value.company&&record.customer!=='Bez názvu')value.name=clean(record.customer);
-  if(inputs['pz-contact-dic'])value.dic=clean(inputs['pz-contact-dic-prefix'])+clean(inputs['pz-contact-dic']);
-  return value;
- }
  const newer=(a,b)=>Number(b.updatedAt||b.archivedAt||0)-Number(a.updatedAt||a.archivedAt||0);
  const filled=value=>Object.fromEntries(Object.entries(value).filter(([,v])=>v));
  function removedContactSources(rows){
@@ -7551,7 +7574,7 @@ html.pz-dark #pz-library .pz-contact-remove{color:#ffb4b4}
   }));
   for(const record of rows.filter(r=>r.type==='archive').sort(newer)){
    if(removed.ids.has(record.contactId)||removed.sources.has(record.id))continue;
-   const value=archiveValues(record);
+   const value=window.pzArchiveContactValues(record);
    if(!hasIdentity(value))continue;
    const existing=list.find(c=>c.id===record.contactId||c.sources.includes(record.id))||
      list.find(c=>sameContact(c.value,value));
@@ -8299,6 +8322,9 @@ html.pza-open{overflow:hidden}
 #pz-library .pz-ac-v2 .pz-ac-actions .pz-ac-edit,#pz-library .pz-ac-v2 .pz-ac-actions .pz-ac-menu-toggle{width:36px;height:36px;min-width:36px;min-height:36px;border-radius:9px}
 #pz-library .pz-ac-v2 .pz-ac-actions svg{width:17px!important;height:17px!important;max-width:17px;max-height:17px}
 @media(max-width:550px){#pz-library .pz-record.pz-ac-v2{grid-template-columns:minmax(0,1fr) minmax(126px,auto);grid-template-rows:auto;gap:6px 7px;padding:11px 12px}#pz-library .pz-ac-v2 .pz-ac-heading{grid-column:1;grid-row:1/3}#pz-library .pz-ac-v2 .pz-ac-actions{grid-column:2;grid-row:1;justify-content:flex-end}#pz-library .pz-ac-v2 .pz-ac-price{grid-column:2;grid-row:2}#pz-library .pz-ac-v2 .pz-ac-price strong{font-size:16px}#pz-library .pz-ac-v2 .pz-ac-price-net{font-size:11px}#pz-library .pz-ac-v2 .pz-ac-price-net small{font-size:10px}}
+#pz-library .pz-ac-contact-summary{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:7px 14px;min-width:0;margin:0;padding:9px 0 0;border-top:1px solid var(--pz-border);font-size:13px}
+#pz-library .pz-ac-contact-summary dt{font-size:11px;color:var(--pz-muted)}
+#pz-library .pz-ac-contact-summary dd{margin:2px 0 0;overflow-wrap:anywhere}
 /* Etapa 8 C++: professional dropdown */
 #pz-library .pz-ac-v2 .pz-ac-menu{padding:9px!important;border-radius:16px!important;box-shadow:0 15px 38px rgba(20,45,28,.16)!important;background:#fff!important;color:#24382b!important}
 #pz-library .pz-ac-v2 .pz-ac-menu-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 7px 11px;border-bottom:1px solid #e5eee7;color:#7a897d;font-size:10px;font-weight:800;letter-spacing:.075em}
