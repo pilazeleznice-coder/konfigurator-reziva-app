@@ -6290,7 +6290,8 @@ if(deliveryCollapsed) deliveryCollapsed.style.display = "flex";
       const c=item.calc||{},v=c.vals||{},p=c.prod||{},h=Number(v.height||p.fixed?.height||0),w=Number(v.width||p.fixed?.width||0);
       if(p.priceMode==="piece")return v.scrapType==="katr"?"Katr":"Zejt";
       if(item.product==="lat_3_5"||item.product==="lat_2")return "6x4";
-      if(item.product==="prkna_stejna"&&String(v.width)==="20plus")return `20+ cmš / celk. ${pzWordCompactNum(v.widthTotal,2)} m`;
+      if(item.product==="prkna_stejna"&&String(v.width)==="20plus")return "20+ cmš";
+      if(v.widthType==="total"||p.priceMode==="m3_area")return `${pzWordCompactNum(h,2)} cm tl.`;
       if(item.product==="prkna_stejna")return `${pzWordCompactNum(w,2)} cmš`;
       return `${pzWordCompactNum(h,2)}x${pzWordCompactNum(w,2)}`;
     }
@@ -6309,7 +6310,7 @@ if(deliveryCollapsed) deliveryCollapsed.style.display = "flex";
         odrezky:"Odřezky"
       };
       const product=simpleProductNames[first.product]||CONFIG.materials[first.material]?.products?.[first.product]?.label||first.product||"";
-      return `${material} - ${product}`;
+      return `${material} – ${product}`;
     }
     function pzWordGroupedRows(){
       const deliveries=state.cart.filter(i=>i.type==="delivery"),wood=state.cart.filter(i=>i.type!=="delivery"),rows=[];
@@ -6324,36 +6325,30 @@ if(deliveryCollapsed) deliveryCollapsed.style.display = "flex";
         const first=items[0],c0=first.calc||{},p0=pzWordPrice(first),heading=pzWordBlockHeading(items);
         rows.push({text:heading,after:110});
 
-        if(first.product==="prkna_ruzne_3_5"||first.product==="prkna_ruzne_08_25"){
-          /* Vzor Lustig: „Prkno různě široké 3 m 62 m²“. Úplně shodné položky se sloučí. */
-          const exactArea=new Map();
-          items.forEach(it=>{const v=it.calc?.vals||{},k=[Number(v.length||0),Number(v.widthTotal||0),Number(v.height||0)].join("|");if(!exactArea.has(k))exactArea.set(k,[]);exactArea.get(k).push(it);});
-          for(const same of exactArea.values()){
-            const it=same[0],v=it.calc?.vals||{},area=same.reduce((n,x)=>n+Number(x.calc?.met?.area||0),0);
-            rows.push({text:`Prkno různě široké   ${pzWordCompactNum(v.length,2)} m   ${pzWordCompactNum(area,1)} m²`,after:120});
-          }
-        }else{
-          const profiles=new Map();
-          items.forEach(it=>{const k=pzWordProfileKey(it);if(!profiles.has(k))profiles.set(k,[]);profiles.get(k).push(it);});
-          for(const arr of profiles.values()){
-            const exact=new Map();
-            arr.forEach(it=>{
-              const v=it.calc?.vals||{},k=[Number(v.length||0),Number(v.widthTotal||0),v.scrapType||""].join("|");
-              if(!exact.has(k))exact.set(k,[]);exact.get(k).push(it);
-            });
-            let firstLine=true;
-            for(const same of exact.values()){
-              const it=same[0],v=it.calc?.vals||{},p=it.calc?.prod||{},len=Number(v.length||0),profile=pzWordProfileLabel(it);
-              const pieces=same.reduce((n,x)=>n+Number(x.calc?.met?.count||x.calc?.vals?.pieces||0),0);
-              const volume=same.reduce((n,x)=>n+Number(x.calc?.met?.volume||0),0);
-              let text="";
-              const profileCol=(firstLine?profile:"").padEnd(12," ");
-              const lengthCol=`${pzWordCompactNum(len,2)} m`.padEnd(9," ");
-              if(p.priceMode==="piece") text=`${profile.padEnd(12," ")}${pzWordCompactNum(pieces,0)} ks`;
-              else if(v.widthType==="total") text=`${profileCol}${lengthCol}${pzWordCompactNum(volume,3)} m³`;
-              else text=`${profileCol}${lengthCol}${`${pzWordCompactNum(pieces,0)} ks`.padEnd(9," ")}${volume>0?`(${fmtNum(volume,3)} m³)`:""}`;
-              rows.push({text:text.trimEnd(),after:120});firstLine=false;
+        const profiles=new Map();
+        items.forEach(it=>{const k=pzWordProfileKey(it);if(!profiles.has(k))profiles.set(k,[]);profiles.get(k).push(it);});
+        for(const arr of profiles.values()){
+          const exact=new Map();
+          arr.forEach(it=>{
+            const v=it.calc?.vals||{},k=[Number(v.length||0),Number(v.widthTotal||0),v.scrapType||""].join("|");
+            if(!exact.has(k))exact.set(k,[]);exact.get(k).push(it);
+          });
+          let firstLine=true;
+          for(const same of exact.values()){
+            const it=same[0],v=it.calc?.vals||{},p=it.calc?.prod||{},len=Number(v.length||0),profile=pzWordProfileLabel(it);
+            const pieces=same.reduce((n,x)=>n+Number(x.calc?.met?.count||x.calc?.vals?.pieces||0),0);
+            const volume=same.reduce((n,x)=>n+Number(x.calc?.met?.volume||0),0);
+            let text="";
+            const profileCol=(firstLine?profile:"").padEnd(12," ");
+            const lengthCol=`${pzWordCompactNum(len,2)} m`.padEnd(9," ");
+            if(p.priceMode==="piece") text=`${profile.padEnd(12," ")}${pzWordCompactNum(pieces,0)} ks`;
+            else if(String(v.width)==="20plus"||v.widthType==="total"||p.priceMode==="m3_area"){
+              const totalWidth=same.reduce((sum,item)=>sum+Number(item.calc?.vals?.widthTotal||0),0);
+              const widthCol=`${pzWordCompactNum(totalWidth,2)} mš`.padEnd(11," ");
+              text=`${profile.padEnd(14," ")}${widthCol}${lengthCol}(${fmtNum(volume,3)} m³)`;
             }
+            else text=`${profileCol}${lengthCol}${`${pzWordCompactNum(pieces,0)} ks`.padEnd(9," ")}${volume>0?`(${fmtNum(volume,3)} m³)`:""}`;
+            rows.push({text:text.trimEnd(),after:120});firstLine=false;
           }
         }
 
