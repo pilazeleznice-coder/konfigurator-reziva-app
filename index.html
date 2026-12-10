@@ -6186,7 +6186,6 @@ if(deliveryCollapsed) deliveryCollapsed.style.display = "flex";
       remove?.addEventListener("click",()=>{state.globalDiscount=0;input.value="";renderCart();showToast("Globální sleva byla odebrána.");});
     }
     function getContactData(){const pp=$("pz-contact-phone-prefix")?.value.trim()||"",pn=$("pz-contact-phone")?.value.trim()||"",dp=$("pz-contact-dic-prefix")?.value.trim()||"",dn=$("pz-contact-dic")?.value.trim()||"";const wordPhone=(pp==="+420"||pp==="420")?pn:[pp,pn].filter(Boolean).join(" ");return {name:$("pz-contact-name")?.value.trim()||"",phone:wordPhone,address:$("pz-contact-address")?.value.trim()||"",company:$("pz-contact-company")?.value.trim()||"",ico:$("pz-contact-ico")?.value.trim()||"",dic:dn?(dp+dn).trim():"",email:$("pz-contact-email")?.value.trim()||""};}
-    function nextPcNumber(){const key="pzSellerPcCounter";let n=parseInt(localStorage.getItem(key)||"178",10);if(!Number.isFinite(n)||n<1)n=178;n+=1;localStorage.setItem(key,String(n));return n;}
     function wordItemLines(item){
       if(item.type==="delivery"){const p=effectivePricing(item);return [{t:`Doprava – ${item.street}, ${item.postcode} ${item.city}`,b:true},{t:`Celkem: ${PZTransport.itemDescription(item)}    ${fmtNum(Number(item.km||0),1)} km    ${fmtNum(p.without,0)} Kč`},{t:p.discount!==0?`Původní cena: ${fmtNum(p.original,0)} Kč    ${p.discount<0?"Přirážka":"Sleva"}: ${p.discount<0?"+":"-"}${fmtNum(p.pct,0)} % / ${p.discount<0?"+":"-"}${fmtNum(Math.abs(p.discount),0)} Kč`:""}].filter(x=>x.t);}
       const c=item.calc,p=effectivePricing(item),lines=[{t:titleFor(item),b:true},{t:descFor(c)}];(c.serviceRows||[]).forEach(r=>lines.push({t:r.label}));if(String(item.note||"").trim())lines.push({t:`Poznámka: ${String(item.note).trim()}`});const legacyUnitPrice=(c.prod.priceMode!=="m"&&c.prod.priceMode!=="piece")?Number(c.totalPricePerM3||c.unitPrice||0):Number(c.unitPrice||0);lines.push({t:`Celkem: (${fmtNum(legacyUnitPrice,0)} Kč/${c.prod.priceMode==="m"?"bm":c.prod.priceMode==="piece"?"ks":"m³"})    ${c.met.volume>0?fmtNum(c.met.volume,3)+" m³":c.met.bm>0?fmtNum(c.met.bm,1)+" bm":fmtNum(c.met.count,0)+" ks"}    ${fmtNum(p.without,0)} Kč`});if(p.discount>0)lines.push({t:`Původní cena: ${fmtNum(p.original,0)} Kč    Sleva: -${fmtNum(p.pct,0)} % / -${fmtNum(p.discount,0)} Kč`});return lines;
@@ -6370,13 +6369,26 @@ if(deliveryCollapsed) deliveryCollapsed.style.display = "flex";
     }
 
     // Independent export files, invalidated whenever their source calculation changes.
-    const pzExportState={word:null,pdf:null,pcKey:null,pc:null,pdfLoading:null,pdfFontsReady:false};
+    const pzExportState={word:null,pdf:null,pdfLoading:null,pdfFontsReady:false};
     // Prefer the confirmed delivery destination, never an unconfirmed form draft.
     function pzConfirmedDelivery(){return state.cart.find(i=>i&&i.type==='delivery')||null;}
     function pzDeliveryAddress(item){return item?[item.street,item.postcode,item.city].map(v=>String(v||'').trim()).filter(Boolean).join(', '):'';}
     function pzDocumentContact(){const c=getContactData(),delivery=pzConfirmedDelivery();return {...c,address:delivery?pzDeliveryAddress(delivery)||c.address:c.address};}
-    function pzExportSignature(){return JSON.stringify({cart:state.cart,contact:getContactData(),globalDiscount:state.globalDiscount,globalAdjustmentMode:state.globalAdjustmentMode,phonePrefix:$('pz-contact-phone-prefix')?.value});}
-    function pzExportPcNumber(key){const rec=pzOpenedRecord?.type==='archive'?pzRecords().find(r=>r.id===pzOpenedRecord.id):null;const kg=String(rec?.kgNumber||pzOpenedRecord?.original?.kgNumber||'').match(/^KG\/(\d+)$/i);if(kg)return kg[1];if(pzExportState.pcKey!==key){pzExportState.pc=nextPcNumber();pzExportState.pcKey=key;}return pzExportState.pc;}
+    function pzExportSignature(){return JSON.stringify({id:pzActiveDraftId,cart:state.cart,contact:getContactData(),globalDiscount:state.globalDiscount,globalAdjustmentMode:state.globalAdjustmentMode,phonePrefix:$('pz-contact-phone-prefix')?.value});}
+    function pzExportPcNumber(){
+      if(!pzActiveDraftId)pzSaveActiveDraft();
+      const rows=pzRecords();
+      const index=rows.findIndex(record=>record.id===pzActiveDraftId);
+      if(index<0)throw Error('Kalkulaci se nepodařilo uložit a očíslovat.');
+      const record=rows[index];
+      const kgNumber=record.kgNumber||pzNextKgNumber(rows);
+      if(!record.kgNumber){
+        rows[index]={...record,kgNumber,updatedAt:Date.now()};
+        pzWriteRecords(rows);
+        if(pzOpenedRecord?.id===record.id)pzOpenedRecord.original.kgNumber=kgNumber;
+      }
+      return kgNumber.slice(3);
+    }
     function pzResetExport(format,message='Dokument zatím není vytvořený'){
       const link=$('pz-'+format+'-download');
       if(link?.dataset.url){URL.revokeObjectURL(link.dataset.url);delete link.dataset.url;}
@@ -6479,21 +6491,27 @@ if(deliveryCollapsed) deliveryCollapsed.style.display = "flex";
       return new Blob([await doc.save()],{type:'application/pdf'});
     }
 
+    function pzOrderDocumentFilename(number, customerName, extension){
+      const name=String(customerName||"").normalize("NFC").trim()
+        .replace(/[^\p{L}\p{N}_-]+/gu,"_").replace(/^_+|_+$/g,"")||"zakaznik";
+      return `Zakázkový list_KG-${number}_${name}.${extension}`;
+    }
+
     async function createPdfDocument(){
       const btn=$('pz-pdf');if(!btn||btn.disabled)return;
       try{
         pzResetExport('pdf','Kontroluji kalkulaci…');
-        const key=pzExportSignature(),c=pzDocumentContact(),tot=totals(),items=JSON.parse(JSON.stringify(state.cart));
-        if(!items.length){$('pz-pdf-status').textContent='Nejdříve přidejte alespoň jednu položku do kalkulace.';return;}
+        if(!state.cart.length){$('pz-pdf-status').textContent='Nejdříve přidejte alespoň jednu položku do kalkulace.';return;}
+        const pc=pzExportPcNumber(),key=pzExportSignature(),c=pzDocumentContact(),tot=totals();
         btn.disabled=true;btn.textContent='Vytvářím PDF…';$('pz-pdf-status').textContent='Vytvářím PDF…';
         await pzEnsurePdfLibrary();
         if(key!==pzExportSignature())throw Error('Kalkulace se změnila. Vytvořte PDF znovu.');
-        const pc=pzExportPcNumber(key),rows=pzExportWordRows(tot);
+        const rows=pzExportWordRows(tot);
         const blob=await pzCreateWordStylePdf(c,tot,rows,pc);
         if(key!==pzExportSignature())throw Error('Kalkulace se změnila. Vytvořte PDF znovu.');
-        const link=$('pz-pdf-download'),safe=(c.name||'zakaznik').replace(/[^a-zA-Z0-9á-žÁ-Ž_-]+/g,'_');
+        const link=$('pz-pdf-download');
         const url=URL.createObjectURL(blob);link.dataset.url=url;
-        const filename='Pila_Zeleznice_KG-'+pc+'_'+safe+'.pdf';
+        const filename=pzOrderDocumentFilename(pc,c.name,"pdf");
         link.href=url;link.download=filename;link.removeAttribute('target');link.removeAttribute('rel');
         // Use the same system Save File Picker path as the working Word export.
         // Keep a direct link only as fallback when the API is unavailable.
@@ -6562,12 +6580,11 @@ if(deliveryCollapsed) deliveryCollapsed.style.display = "flex";
       const btn=$("pz-word"),old="Vytvořit Word";if(btn?.disabled)return;
       try{
         pzResetExport('word','Kontroluji kalkulaci…');
-        const exportKey=pzExportSignature();
         if(!state.cart.length){$('pz-word-status').textContent='Nejdříve přidejte alespoň jednu položku do kalkulace.';return;}
         if(btn){btn.disabled=true;btn.textContent="Vytvářím Word…";}$('pz-word-status').textContent='Vytvářím Word…';
         if(!window.JSZip)throw new Error("Knihovna pro Word se nenačetla.");
         const data=pzWordTemplateBase64();if(!data)throw new Error("Word šablona není dostupná.");
-        const c=pzDocumentContact(),pc=pzExportPcNumber(exportKey),tot=totals(),zip=await JSZip.loadAsync(data,{base64:true}),xml=new DOMParser().parseFromString(await zip.file("word/document.xml").async("string"),"application/xml");
+        const pc=pzExportPcNumber(),exportKey=pzExportSignature(),c=pzDocumentContact(),tot=totals(),zip=await JSZip.loadAsync(data,{base64:true}),xml=new DOMParser().parseFromString(await zip.file("word/document.xml").async("string"),"application/xml");
         if(xml.getElementsByTagName("parsererror").length)throw new Error("Word šablonu se nepodařilo načíst.");
         const WP="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",a=[...xml.getElementsByTagNameNS(WP,"anchor")];
         const nameA=pzWordAnchor(a,"59167",750000,770000),phoneA=pzWordAnchor(a,"2312895",745000,765000);pzWordVerticalCenter(nameA);pzWordVerticalCenter(phoneA);
@@ -6608,7 +6625,7 @@ if(deliveryCollapsed) deliveryCollapsed.style.display = "flex";
         */
         const bytes=await zip.generateAsync({type:"uint8array",compression:"DEFLATE"});
         const blob=new Blob([bytes],{type:mime});
-        const safe=(c.name||"zakaznik").replace(/[^a-zA-Z0-9á-žÁ-Ž_-]+/g,"_"),fileName=`Pila Železnice_zakázkový list_KG-${pc}_${safe}.docx`;
+        const fileName=pzOrderDocumentFilename(pc,c.name,"docx");
         const blobUrl=URL.createObjectURL(blob);
         const base64=(()=>{
           let binary="";
@@ -6882,7 +6899,7 @@ window.pzSetSyncStatus=function(status){const b=document.getElementById("pz-sync
     function pzMeta(){const c=getContactData(),t=totals(),delivery=pzConfirmedDelivery();return {customer:c.company||c.name||'Bez názvu',phone:c.phone||'',address:delivery?pzDeliveryAddress(delivery)||c.address:c.address,company:c.company||'',email:c.email||'',total:Number(t.with)||0,itemCount:state.cart.filter(i=>i.type!=='delivery').length}}
     function pzSnapshotKey(s){try{return JSON.stringify(s||{})}catch(_){return ''}}
     function pzOpenedHasChanges(){return !!pzOpenedRecord&&pzSnapshotKey(pzSnapshot())!==pzSnapshotKey(pzOpenedRecord.loadedSnapshot||pzOpenedRecord.original?.snapshot)}
-    function pzSaveActiveDraft(){if(pzSuppressAutosave||pzArchiveBusy||pzOpenedRecord?.type==='archive')return;const rows=pzRecords();const existing=pzActiveDraftId?rows.find(r=>r.id===pzActiveDraftId):null;if(existing&&existing.type!=='draft')return;if(!pzHasWork()){if(existing)pzRemoveEmptyActiveDraft();return}const snapshot=pzSnapshot();if(existing&&pzSnapshotKey(existing.snapshot)===pzSnapshotKey(snapshot))return;const now=Date.now();if(!pzActiveDraftId)pzActiveDraftId=pzId();const rec={id:pzActiveDraftId,type:'draft',createdAt:existing?.createdAt||now,updatedAt:now,...pzMeta(),snapshot};const i=rows.findIndex(r=>r.id===pzActiveDraftId);if(i>=0)rows[i]=rec;else rows.unshift(rec);pzWriteRecords(rows)}
+    function pzSaveActiveDraft(){if(pzSuppressAutosave||pzArchiveBusy||pzOpenedRecord?.type==='archive')return;const rows=pzRecords();const existing=pzActiveDraftId?rows.find(r=>r.id===pzActiveDraftId):null;if(existing&&existing.type!=='draft')return;if(!pzHasWork()){if(existing)pzRemoveEmptyActiveDraft();return}const snapshot=pzSnapshot();if(existing&&pzSnapshotKey(existing.snapshot)===pzSnapshotKey(snapshot))return;const now=Date.now();if(!pzActiveDraftId)pzActiveDraftId=pzId();const rec={...existing,id:pzActiveDraftId,type:'draft',createdAt:existing?.createdAt||now,updatedAt:now,...pzMeta(),snapshot};const i=rows.findIndex(r=>r.id===pzActiveDraftId);if(i>=0)rows[i]=rec;else rows.unshift(rec);pzWriteRecords(rows)}
     function pzQueueAutosave(){if(pzSuppressAutosave)return;clearTimeout(pzAutosaveTimer);pzAutosaveTimer=setTimeout(pzSaveActiveDraft,350)}
     function pzApplyInputs(inputs){pzSuppressAutosave=true;Object.entries(inputs||{}).forEach(([id,v])=>{const el=$(id);if(!el)return;if(el.type==='checkbox')el.checked=!!v;else el.value=v??'';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))});pzSuppressAutosave=false}
     function pzUpdateLoadedBar(){const bar=$('pz-loaded-bar');if(!bar)return;if(!pzOpenedRecord){bar.classList.remove('open');return}bar.classList.add('open');$('pz-loaded-title').textContent=pzOpenedRecord.type==='archive'?'Otevřeno z Archivu':'Otevřený koncept';$('pz-loaded-sub').textContent=pzOpenedRecord.customer||'Bez názvu'}
@@ -7182,7 +7199,7 @@ list.querySelectorAll('[data-archive-detail]').forEach(b=>b.onclick=e=>{e.stopPr
     function pzHideLeaveDialog(){$('pz-leave-dialog')?.classList.remove('open');$('pz-leave-dialog')?.setAttribute('aria-hidden','true')}
     function pzLeaveSave(){if(pzOpenedRecord?.type==='archive'){const rows=pzRecords(),now=Date.now(),i=rows.findIndex(r=>r.id===pzOpenedRecord.id);const updated={...(i>=0?rows[i]:pzOpenedRecord.original),id:pzOpenedRecord.id,type:'archive',updatedAt:now,archivedAt:now,...pzMeta(),snapshot:pzSnapshot()};let next=rows.filter(r=>r.id!==pzActiveDraftId&&r.id!==pzOpenedRecord.id);next.unshift(updated);pzWriteRecords(next);pzHideLeaveDialog();pzResetCalculation();showToast('Změny uloženy do archivu.');return}pzSaveActiveDraft();pzHideLeaveDialog();pzResetCalculation();showToast('Změny uloženy do Konceptů.')}
     async function pzLeaveDiscard(){if(pzOpenedRecord?.type==='draft'&&pzOpenedRecord.original){const rows=pzRecords(),i=rows.findIndex(r=>r.id===pzOpenedRecord.id);if(i>=0)rows[i]=pzDeep(pzOpenedRecord.original);else rows.unshift(pzDeep(pzOpenedRecord.original));pzWriteRecords(rows)}else if(pzOpenedRecord?.type==='archive'&&pzOpenedRecord.original){const rows=pzRecords(),i=rows.findIndex(r=>r.id===pzOpenedRecord.id);if(i>=0)rows[i]=pzDeep(pzOpenedRecord.original);else rows.unshift(pzDeep(pzOpenedRecord.original));pzWriteRecords(rows)}pzHideLeaveDialog();pzResetCalculation();showToast('Změny zahozeny.')}
-    window.pzDeleteCurrentCalculation=function(){if(!pzHasWork()){pzResetCalculation();showToast('Kalkulace je prázdná.');return}const rows=pzRecords(),now=Date.now();let id=pzActiveDraftId;if(id){const i=rows.findIndex(r=>r.id===id);const trashRec={id,type:'trash',previousType:'draft',createdAt:i>=0?(rows[i].createdAt||now):now,updatedAt:now,deletedAt:now,...pzMeta(),snapshot:pzSnapshot()};if(i>=0)rows[i]=trashRec;else rows.unshift(trashRec)}else{rows.unshift({id:pzId(),type:'trash',previousType:'draft',createdAt:now,updatedAt:now,deletedAt:now,...pzMeta(),snapshot:pzSnapshot()})}pzWriteRecords(rows);pzResetCalculation();showToast('Kalkulace přesunuta do koše.')}
+    window.pzDeleteCurrentCalculation=function(){if(!pzHasWork()){pzResetCalculation();showToast('Kalkulace je prázdná.');return}const rows=pzRecords(),now=Date.now();let id=pzActiveDraftId;if(id){const i=rows.findIndex(r=>r.id===id);const trashRec={...rows[i],id,type:'trash',previousType:rows[i]?.type==='archive'?'archive':'draft',createdAt:i>=0?(rows[i].createdAt||now):now,updatedAt:now,deletedAt:now,...pzMeta(),snapshot:pzSnapshot()};if(i>=0)rows[i]=trashRec;else rows.unshift(trashRec)}else{rows.unshift({id:pzId(),type:'trash',previousType:'draft',createdAt:now,updatedAt:now,deletedAt:now,...pzMeta(),snapshot:pzSnapshot()})}pzWriteRecords(rows);pzResetCalculation();showToast('Kalkulace přesunuta do koše.')}
     function pzMigrateOldSaved(){try{const raw=localStorage.getItem(CALCULATION_STORAGE_KEY);if(!raw)return;const old=JSON.parse(raw);if(old?.cart?.length){const rows=pzRecords();const id=pzId();rows.unshift({id,type:'draft',createdAt:old.savedAt||Date.now(),updatedAt:Date.now(),customer:'Obnovená kalkulace',phone:'',address:'',company:'',email:'',orderNumber:'',payment:'',total:0,itemCount:old.cart.filter(i=>i.type!=='delivery').length,snapshot:{version:1,state:{material:old.material||'smrk',product:old.product||'tramy',values:old.values||{},services:old.services||{},cart:old.cart,globalDiscount:0},inputs:{}}});pzWriteRecords(rows)}localStorage.removeItem(CALCULATION_STORAGE_KEY);localStorage.removeItem('pzDraft')}catch(_){}}
     pzMigrateOldSaved();
     $('pz-sync-now')?.addEventListener('click',()=>pzSyncRecords());
