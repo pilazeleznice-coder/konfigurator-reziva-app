@@ -7583,9 +7583,10 @@ html.pz-dark #pz-library .pz-contact-remove{color:#ffb4b4}
   const marker={id:contact.id,type:'contact_removed',sourceIds:contact.sources,updatedAt:Date.now()};
   return [marker,...rows.filter(record=>record.id!==contact.id)];
  }
+ const normalizeSearch=value=>lower(value).normalize('NFD').replace(/\p{M}/gu,'');
  function matches(value,query){
-  const q=lower(query);
-  return fieldIds.some(key=>lower(value[key]).includes(q))||
+  const q=normalizeSearch(query);
+  return fieldIds.some(key=>normalizeSearch(value[key]).includes(q))||
     (/^[+\d\s()-]+$/.test(q)&&Boolean(phoneKey(q))&&phoneKey(value.phone).includes(phoneKey(q)));
  }
  function contactTitle(c){return c.company||c.name||c.email||c.phone||c.ico||c.dic;}
@@ -7665,12 +7666,12 @@ html.pz-dark #pz-library .pz-contact-remove{color:#ffb4b4}
   if(clean(value).startsWith('+')&&digits.length>9)return ['+'+digits.slice(0,-9),digits.slice(-9)];
   return ['+420',digits];
  }
- function assign(v){
+ function assign(v,editedField){
   const target={name:v.name,email:v.email,address:v.address,company:v.company,ico:v.ico};
   const [prefix,number]=phoneParts(v.phone);
   if(number){target['phone-prefix']=prefix;target.phone=(number.match(/.{1,3}/g)||[]).join(' ');}
   if(v.dic){target['dic-prefix']=v.dic.slice(0,2);target.dic=v.dic.slice(2)}
-  const conflict=Object.entries(target).some(([k,val])=>val&&clean($('pz-contact-'+k)?.value)&&clean($('pz-contact-'+k)?.value)!==clean(val)&&!(k==='phone-prefix'&&$('pz-contact-phone')?.value.trim()===''));
+  const conflict=Object.entries(target).some(([k,val])=>val&&$('pz-contact-'+k)!==editedField&&clean($('pz-contact-'+k)?.value)&&clean($('pz-contact-'+k)?.value)!==clean(val)&&!(k==='phone-prefix'&&$('pz-contact-phone')?.value.trim()===''));
   if(conflict&&!confirm('Některé kontaktní údaje jsou již vyplněné. Chcete je nahradit údaji vybraného zákazníka?'))return;
   for(const [k,val] of Object.entries(target)){const el=$('pz-contact-'+k);if(el&&val){el.value=val;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}}
  }
@@ -7687,16 +7688,17 @@ html.pz-dark #pz-library .pz-contact-remove{color:#ffb4b4}
   const b=document.createElement('button');b.id='pz-s9-pick';b.type='button';b.className='pz-s9-contact-btn';b.title='Vybrat kontakt z telefonu';b.setAttribute('aria-label','Vybrat kontakt z telefonu');b.innerHTML='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="16" height="18" rx="2"/><path d="M3 7h2M3 12h2M3 17h2"/><circle cx="13" cy="10" r="2"/><path d="M9 17c.5-2 7.5-2 8 0"/></svg>';
   phone.closest('.pz-prefix-field').appendChild(b);
   const list=document.createElement('div');list.id='pz-s9-suggest';list.className='pz-s9-results';wrap.appendChild(list);
-  // Suggestions for both name and phone: one shared panel under the currently active field.
+  // One shared suggestion panel follows the active contact field.
   function suggest(input){
    if(!settings().suggest)return;
    const q=clean(input.value).toLocaleLowerCase('cs');
-   if(q.length<2){list.classList.remove('open');return}
-   const matches=contacts().map(c=>c.value).filter(c=>matches(c,q)).slice(0,8);
-   if(!matches.length){list.classList.remove('open');return}
+   const minLength=input===name||input.id==='pz-contact-company'?1:2;
+   if(q.length<minLength){list.classList.remove('open');return}
+   const suggestions=contacts().map(c=>c.value).filter(c=>matches(c,q)).slice(0,8);
+   if(!suggestions.length){list.classList.remove('open');return}
    input.closest('.pz-field').appendChild(list);
    list.replaceChildren();
-   matches.forEach(c=>{const btn=document.createElement('button');btn.type='button';btn.className='pz-s9-result';const strong=document.createElement('strong');strong.textContent=c.name||c.company||'Zákazník';const small=document.createElement('small');small.textContent=[c.phone,c.email].filter(Boolean).join(' · ');btn.append(strong,small);btn.addEventListener('pointerdown',e=>e.preventDefault());btn.addEventListener('click',()=>{list.classList.remove('open');assign(c)});list.appendChild(btn)});
+   suggestions.forEach(c=>{const btn=document.createElement('button');btn.type='button';btn.className='pz-s9-result';const strong=document.createElement('strong');strong.textContent=[c.name,c.company].filter(Boolean).join(' · ')||contactTitle(c);const small=document.createElement('small');small.textContent=[c.phone,c.email].filter(Boolean).join(' · ');btn.append(strong,small);btn.addEventListener('pointerdown',e=>e.preventDefault());btn.addEventListener('click',()=>{assign(c,input);list.classList.remove('open')});list.appendChild(btn)});
    list.classList.add('open');
   }
   const inputs=[name,phone,...['company','email','ico','dic'].map(key=>$('pz-contact-'+key)).filter(Boolean)];
@@ -7719,7 +7721,7 @@ html.pz-dark #pz-library .pz-contact-remove{color:#ffb4b4}
   const open=$('pz-s9-open');if(!open)return;
   open.onclick=()=>{
    const host=$('pz-library-content'),old=host.innerHTML;
-   host.innerHTML='<div class="pz-s9-sub"><button type="button" class="pz-s9-back" id="pz-s9-back">← Zpět do Nastavení</button><h2>Kontakty a zákazníci</h2><div class="pz-s8-card"><div class="pz-s9-row"><span><strong>Kontakty z telefonu</strong><small>Ikona u telefonního čísla; dostupnost závisí na prohlížeči</small></span><input class="pz-s9-toggle" type="checkbox" id="pz-s9-picker"></div><div class="pz-s9-row"><span><strong>Našeptávání z Archivu</strong><small>Vyhledávání podle jména a telefonu, bez Konceptů</small></span><input class="pz-s9-toggle" type="checkbox" id="pz-s9-autocomplete"></div></div></div>';
+   host.innerHTML='<div class="pz-s9-sub"><button type="button" class="pz-s9-back" id="pz-s9-back">← Zpět do Nastavení</button><h2>Kontakty a zákazníci</h2><div class="pz-s8-card"><div class="pz-s9-row"><span><strong>Kontakty z telefonu</strong><small>Ikona u telefonního čísla; dostupnost závisí na prohlížeči</small></span><input class="pz-s9-toggle" type="checkbox" id="pz-s9-picker"></div><div class="pz-s9-row"><span><strong>Našeptávání kontaktů</strong><small>Vyhledávání podle jména, firmy a dalších kontaktních údajů</small></span><input class="pz-s9-toggle" type="checkbox" id="pz-s9-autocomplete"></div></div></div>';
    $('pz-s9-picker').checked=settings().picker;$('pz-s9-autocomplete').checked=settings().suggest;
    $('pz-s9-back').onclick=()=>{host.innerHTML=old;window.pzSettingsRefresh()};
    for(const [id,key] of [['pz-s9-picker','picker'],['pz-s9-autocomplete','suggest']])$(id).onchange=e=>{save({...settings(),[key]:e.target.checked});refresh()};
