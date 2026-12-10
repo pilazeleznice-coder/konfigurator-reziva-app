@@ -190,6 +190,9 @@ function pzLocalTombstones(){
 function pzSetLocalTombstones(rows){localStorage.setItem(PZ_TOMBSTONES_KEY,JSON.stringify(rows||[]))}
 function pzIsTombstone(r){return !!r&&r.type===PZ_TOMBSTONE_TYPE}
 function pzRecordStamp(r){return Number(r?.updatedAt||r?.deletedAt||0)}
+function pzCompareRecordVersions(a,b){
+  return Number(a?.type==='contact_removed')-Number(b?.type==='contact_removed')||pzRecordStamp(a)-pzRecordStamp(b);
+}
 function pzQueueCloud(id,job){
   const previous=pzCloudQueues.get(id)||Promise.resolve();
   const next=previous.catch(()=>{}).then(job).finally(()=>{if(pzCloudQueues.get(id)===next)pzCloudQueues.delete(id)});
@@ -204,7 +207,7 @@ async function pzCloudSaveRecord(record) {
     if(readError){console.error("PZ CLOUD CHECK CHYBA:",readError.message);return false}
     const remote=existing?.data;
     if(pzIsTombstone(remote)&&!pzIsTombstone(record))return false;
-    if(remote&&!pzIsTombstone(record)&&pzRecordStamp(remote)>pzRecordStamp(record))return false;
+    if(remote&&!pzIsTombstone(record)&&pzCompareRecordVersions(remote,record)>0)return false;
     const {error}=await pzSupabase.from("configurations").upsert({id:record.id,user_id:user.id,name:pzIsTombstone(record)?"__deleted__":(record.customer||"Bez názvu"),data:record});
     if(error){console.error("PZ CLOUD SAVE CHYBA:",error.message,"KÓD:",error.code,"DETAIL:",error.details);return false}
     return true;
@@ -233,7 +236,7 @@ function pzMergeRecords(localRecords,cloudRecords,localTombstones=[]) {
   grouped.forEach(arr=>{
     const tomb=arr.filter(pzIsTombstone).sort((a,b)=>pzRecordStamp(b)-pzRecordStamp(a))[0];
     if(tomb){tombstones.push(tomb);return}
-    const winner=arr.sort((a,b)=>pzRecordStamp(b)-pzRecordStamp(a))[0];if(winner)visible.push(winner);
+    const winner=arr.sort((a,b)=>pzCompareRecordVersions(b,a))[0];if(winner)visible.push(winner);
   });
   visible.sort((a,b)=>pzRecordStamp(b)-pzRecordStamp(a));
   tombstones.sort((a,b)=>pzRecordStamp(b)-pzRecordStamp(a));
@@ -250,7 +253,7 @@ async function pzSyncRecords() {
     /* Dorovnáme cloud pouze vítěznými verzemi. */
     const cloudById=new Map(cloud.map(r=>[r?.id,r]));
     const winners=[...merged.visible,...merged.tombstones];
-    await Promise.all(winners.map(r=>{const c=cloudById.get(r.id);return (!c||pzIsTombstone(r)!==pzIsTombstone(c)||pzRecordStamp(r)>pzRecordStamp(c))?pzCloudSaveRecord(r):Promise.resolve(true)}));
+    await Promise.all(winners.map(r=>{const c=cloudById.get(r.id);return (!c||pzIsTombstone(r)!==pzIsTombstone(c)||pzCompareRecordVersions(r,c)>0)?pzCloudSaveRecord(r):Promise.resolve(true)}));
     window.pzRenderLibrary?.();window.pzSetSyncStatus?.("ok");
     localStorage.setItem("pzLastSyncAt",String(Date.now()));
     return true;
@@ -7496,6 +7499,8 @@ html.pz-dark .pz-s9-row{border-color:#4d6b53}html.pz-dark .pz-s9-row small{color
 #pz-library .pz-contacts-fields input,#pz-library #pz-contacts-search{width:100%;box-sizing:border-box;padding:10px;border:1px solid #aac5b0;border-radius:9px;background:transparent;color:inherit;font:inherit}
 #pz-library .pz-contacts-actions{display:flex;gap:8px;flex-wrap:wrap}
 #pz-library #pz-contacts-list .pz-record{padding:14px;cursor:pointer}
+#pz-library .pz-contact-remove{color:#a62222;border-color:#cc7777}
+html.pz-dark #pz-library .pz-contact-remove{color:#ffb4b4}
 </style>
 <script id="pz-s9-contacts">
 (function(){
@@ -7532,11 +7537,20 @@ html.pz-dark .pz-s9-row{border-color:#4d6b53}html.pz-dark .pz-s9-row small{color
  }
  const newer=(a,b)=>Number(b.updatedAt||b.archivedAt||0)-Number(a.updatedAt||a.archivedAt||0);
  const filled=value=>Object.fromEntries(Object.entries(value).filter(([,v])=>v));
+ function removedContactSources(rows){
+  const removed=rows.filter(record=>record.type==='contact_removed');
+  return {
+   ids:new Set(removed.map(record=>record.id)),
+   sources:new Set(removed.flatMap(record=>Array.isArray(record.sourceIds)?record.sourceIds:[]))
+  };
+ }
  function contacts(rows=window.pzGetLocalRecords()){
+  const removed=removedContactSources(rows);
   const list=rows.filter(r=>r.type==='contact').sort(newer).map(record=>({
    id:record.id,value:values(record.contact),sources:[...(record.sourceIds||[])],stored:true
   }));
   for(const record of rows.filter(r=>r.type==='archive').sort(newer)){
+   if(removed.ids.has(record.contactId)||removed.sources.has(record.id))continue;
    const value=archiveValues(record);
    if(!hasIdentity(value))continue;
    const existing=list.find(c=>c.id===record.contactId||c.sources.includes(record.id))||
@@ -7556,6 +7570,8 @@ html.pz-dark .pz-s9-row{border-color:#4d6b53}html.pz-dark .pz-s9-row small{color
  window.pzSaveArchivedContact=(rows,record,details)=>{
   const value=values(details);
   if(!hasIdentity(value))return;
+  const removed=removedContactSources(rows);
+  if(removed.ids.has(record.contactId)||removed.sources.has(record.id))return;
   const list=contacts(rows.filter(r=>r.id!==record.id));
   const contact=list.find(c=>(c.id===record.contactId||c.sources.includes(record.id))&&sameContact(c.value,value))||
     list.find(c=>sameContact(c.value,value))||{id:'contact:'+record.id,value:{},sources:[]};
@@ -7563,6 +7579,10 @@ html.pz-dark .pz-s9-row{border-color:#4d6b53}html.pz-dark .pz-s9-row small{color
   record.contactId=contact.id;
   storeContact(rows,{...contact,sources:[...new Set([...contact.sources,record.id])]},merged);
  };
+ function removeContact(rows,contact){
+  const marker={id:contact.id,type:'contact_removed',sourceIds:contact.sources,updatedAt:Date.now()};
+  return [marker,...rows.filter(record=>record.id!==contact.id)];
+ }
  function matches(value,query){
   const q=lower(query);
   return fieldIds.some(key=>lower(value[key]).includes(q))||
@@ -7590,12 +7610,31 @@ html.pz-dark .pz-s9-row{border-color:#4d6b53}html.pz-dark .pz-s9-row small{color
    }
    function close(){form.remove();window.pzRenderContacts(host);}
    form.querySelector('button[type="button"]').onclick=close;
+   if(entry){
+    const remove=document.createElement('button');
+    remove.type='button';
+    remove.className='pz-btn secondary pz-contact-remove';
+    remove.textContent='Smazat kontakt';
+    remove.onclick=()=>{
+     if(!confirm(`Smazat kontakt „${contactTitle(contact.value)}“? Údaje v uložených zakázkách zůstanou.`))return;
+     const rows=window.pzGetLocalRecords();
+     const current=contacts(rows).find(item=>item.id===contact.id)||contact;
+     const sources=[...new Set([...contact.sources,...current.sources])];
+     try{window.pzSaveContactRecords(removeContact(rows,{...current,sources}));}
+     catch(error){form.querySelector('[role="status"]').textContent='Kontakt se nepodařilo smazat: '+error.message;return;}
+     close();
+    };
+    form.querySelector('.pz-contacts-actions').append(remove);
+   }
    form.onsubmit=event=>{
     event.preventDefault();
     const value=values(Object.fromEntries(new FormData(form)));
     const status=form.querySelector('[role="status"]');
     if(!hasIdentity(value)){status.textContent='Vyplňte jméno, firmu nebo jiný identifikační údaj.';return;}
     const rows=window.pzGetLocalRecords();
+    if(removedContactSources(rows).ids.has(contact.id)){
+     status.textContent='Kontakt byl mezitím smazán.';return;
+    }
     const duplicate=contacts(rows).some(c=>c.id!==contact.id&&sameContact(c.value,value));
     if(duplicate){status.textContent='Podobný kontakt už existuje. Údaje doplňte v něm.';return;}
     storeContact(rows,contact,value);
@@ -7838,7 +7877,7 @@ html.pz-dark #pz-library-content .pz-s10-clear:hover,html.pz-dark #pz-library-co
 (function(){
  const $=id=>document.getElementById(id);
  function localRows(){try{const r=JSON.parse(localStorage.getItem('pzCalculationRecordsV1')||'[]');return Array.isArray(r)?r:[]}catch(_){return []}}
- function validRows(rows){return rows.filter(r=>r&&r.id&&['draft','archive','contact'].includes(r.type))}
+ function validRows(rows){return rows.filter(r=>r&&r.id&&['draft','archive','contact','contact_removed'].includes(r.type))}
  function render(){
   const host=$('pz-library-content');if(!host)return;
   const old=host.innerHTML;
@@ -7872,7 +7911,7 @@ html.pz-dark #pz-library-content .pz-s10-clear:hover,html.pz-dark #pz-library-co
    if(!['cloud-and-local','local-only'].includes(obj.scope))throw Error('Neplatný rozsah zálohy.');
    const ids=new Set();
    for(const r of obj.records){
-    if(!r||typeof r!=='object'||typeof r.id!=='string'||!r.id.trim()||!['draft','archive','contact'].includes(r.type)||!(r.type==='contact'?r.contact&&typeof r.contact==='object'&&!Array.isArray(r.contact):r.snapshot&&typeof r.snapshot==='object')||!Number.isFinite(Number(r.updatedAt)))throw Error('Záloha obsahuje neplatný záznam.');
+    if(!r||typeof r!=='object'||typeof r.id!=='string'||!r.id.trim()||!['draft','archive','contact','contact_removed'].includes(r.type)||!(r.type==='contact_removed'?Array.isArray(r.sourceIds)&&r.sourceIds.every(id=>typeof id==='string'):r.type==='contact'?r.contact&&typeof r.contact==='object'&&!Array.isArray(r.contact):r.snapshot&&typeof r.snapshot==='object')||!Number.isFinite(Number(r.updatedAt)))throw Error('Záloha obsahuje neplatný záznam.');
     if(ids.has(r.id))throw Error('Záloha obsahuje duplicitní identifikátory.');ids.add(r.id);
    }
    const existing=new Map(validRows(localRows()).map(r=>[r.id,r]));
